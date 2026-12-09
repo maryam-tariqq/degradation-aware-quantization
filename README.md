@@ -92,7 +92,6 @@ The before / after and format comparisons are the meaningful results.
 | `make_eval_subset.py` | Builds the fresh 1,000-picture evaluation set |
 | `compare_formats.py` | Final comparison: 15 damage levels, accuracy and disagreements with FP32 |
 | `models/robust/*.tflite` | The final three models |
-| `vww_96.h5` | Original FP32 model (MLPerf Tiny Visual Wake Words reference; check its licence) |
 | `results/` | Printed results |
 
 ## 5. Things to be honest about
