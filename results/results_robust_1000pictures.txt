@@ -1,0 +1,30 @@
+compare_formats.py on 1000 fresh pictures (500 person, 500 non-person)
+Model set: robust (fine-tuned FP32 and its INT16 / INT8 versions)
+Differences smaller than about 2.5 points are within noise.
+'person' = output number 1
+Accuracy columns are % answered correctly. "differs from FP32" = number of pictures
+(out of 1000) where INT16 / INT8 gave a different answer from FP32.
+
+level      set          FP32   INT16   INT8   differs from FP32: INT16  INT8
+clear      robust       87.0    86.7   86.6                          7    16
+blur 1.0   robust       83.5    83.2   83.1                          9    18
+blur 1.5   robust       79.9    79.3   79.7                         20    24
+blur 2.0   robust       75.7    75.2   75.0                         19    29
+blur 3.0   robust       66.2    65.4   66.6                         16    42
+dark x0.5  robust       85.0    84.6   84.6                         14    22
+dark x0.3  robust       77.4    77.5   77.1                         15    47
+dark x0.2  robust       72.2    71.8   72.7                         10    67
+noise 10   robust       84.5    84.8   84.5                          9    14
+noise 20   robust       79.4    79.1   79.3                         11    27
+noise 30   robust       73.5    73.5   73.5                         12    18
+noise 40   robust       70.2    69.9   70.4                         13    30
+jpeg q50   robust       86.1    86.0   85.5                          7    16
+jpeg q30   robust       84.8    85.5   85.5                         17    21
+jpeg q15   robust       81.5    81.7   81.5                         14    30
+
+AVERAGE over all damaged levels (not counting 'clear'):
+  robust    FP32 78.6%   INT16 78.4%   INT8 78.5%
+
+Fine-tuning log (train_robust.py, 798 held-out pictures, FP32):
+  BEFORE fine-tuning: clean 85.1%   degraded 68.4%
+  AFTER fine-tuning:  clean 86.0%   degraded 79.3%
