@@ -8,7 +8,8 @@ fine-tuning** makes the model robust.
 | Phase | What | Status |
 |---|---|---|
 | 1 | Fine-tuning, quantization and large evaluation (laptop / Kaggle) | **Done** (this repo) |
-| 2 | ESP32-S3 deployment, firmware and live webcam demo | **Next** (separate work, not in this repo yet) |
+| 2a | First test of the models on the ESP32-S3 (does it run, speed, memory) | **Done** for FP32 / INT8 / INT16 with the Arduino library (section 6). Speed still to be re-tested with Espressif's tools |
+| 2b | Firmware with if/else model choice and live webcam demo | **Next** (separate work, not in this repo yet) |
 
 ---
 
@@ -92,6 +93,7 @@ The before / after and format comparisons are the meaningful results.
 | `make_eval_subset.py` | Builds the fresh 1,000-picture evaluation set |
 | `compare_formats.py` | Final comparison: 15 damage levels, accuracy and disagreements with FP32 |
 | `models/robust/*.tflite` | The final three models |
+| `vww_96.h5` | Original FP32 model (MLPerf Tiny Visual Wake Words reference; check its licence) |
 | `results/` | Printed results |
 
 ## 5. Things to be honest about
@@ -104,15 +106,51 @@ The before / after and format comparisons are the meaningful results.
 - The 40-picture tests are very noisy (one picture is 2.5 points).
 - Only FP32, INT16 (16x8) and INT8 were tested. FP16 and INT4 were not.
 - Because accuracy is the same across formats, any reason to switch formats per picture would have
-  to come from speed, memory or energy, which have not been measured yet.
+  to come from speed, memory or energy. Memory and a first speed test are in section 6. Energy has
+  not been measured.
 
-## 6. Next phase: ESP32-S3 (not started in this repo)
+## 6. Results on the ESP32-S3 board (first test, Arduino IDE)
+
+**Setup.** ESP32-S3 board "N16R8" (16 MB flash, 8 MB octal PSRAM), running at 240 MHz.
+Arduino IDE with the Espressif `esp32` board package 2.0.17 and the `TensorFlowLite_ESP32`
+library. The three models in `models/robust/` were turned into C arrays and stored in flash. For
+each model, a plain grey 96x96 colour picture was run 5 times, and the working memory ("arena")
+was reserved in PSRAM. The input was refilled before every run.
+
+| | FP32 | INT8 | INT16 (16x8) |
+|---|---|---|---|
+| Runs on the board? | Yes | Yes | **No** |
+| Time for one picture | 4,569 ms | 4,332 ms | n/a |
+| Working memory needed | 322,488 bytes (315 KB) | 101,340 bytes (99 KB) | n/a |
+| Model file | 874,196 bytes (854 KB) | 317,984 bytes (311 KB) | 352,112 bytes (344 KB) |
+
+INT8 against FP32: file about 64% smaller, working memory about 69% lower, time about 5% shorter.
+
+**INT16 failed with:** `Type INT16 (7) not supported. Node DEPTHWISE_CONV_2D (number 1) failed to
+invoke with status 1`. That library version has no 16-bit depthwise convolution. It is a library
+limit, not a board or model fault.
+
+**Read these numbers carefully.**
+
+- The time is almost the same for FP32 and INT8. A likely cause is that this Arduino library has
+  no board-specific speed-up code (Espressif's ESP-NN), but this has **not been confirmed**.
+  Espressif's own page reports 2300 ms without ESP-NN and 54 ms with it for a different,
+  quantized model. Do not conclude that INT8 is not faster on the ESP32-S3. The speed test needs to
+  be repeated with Espressif's ESP-IDF tools.
+- The test picture was plain grey, so these runs say nothing about accuracy. Accuracy comes from the
+  laptop evaluation in section 1.
+- Each run takes exactly the same time, so five runs are enough for a timing, but the speed was
+  measured on one board only.
+- Memory: all three formats fit easily in the 8 MB of PSRAM. INT8 needs about a third of the
+  working memory FP32 does, which is the clearest gain so far.
+
+## 7. Next phase: firmware and webcam demo (not started in this repo)
 
 The board firmware and the laptop webcam demo will be written separately for this phase.
-It will use the three models in `models/robust/`. Things to know before starting:
+It will use the models in `models/robust/`. Things to know before starting:
 
-- Nothing has been run on the ESP32-S3 yet. Whether each model runs, and its latency and memory
-  use, are still unknown.
+- Speed should be re-measured with ESP-IDF and `esp-tflite-micro` (which includes ESP-NN). That
+  route may also run INT16, but this is **untested**.
 - The ESP32-S3 has no native FP16 or INT4 hardware.
 - FP32 probably needs TensorFlow Lite Micro. INT8 / INT16 could use ESP-DL, but ESP-DL's own
   quantizer (ESP-PPQ) takes an **ONNX** model, and its 16-bit mode differs from the 16x8 model here.
