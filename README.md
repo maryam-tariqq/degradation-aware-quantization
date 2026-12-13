@@ -8,8 +8,8 @@ fine-tuning** makes the model robust.
 | Phase | What | Status |
 |---|---|---|
 | 1 | Fine-tuning, quantization and large evaluation (laptop / Kaggle) | **Done** (this repo) |
-| 2a | First test of the models on the ESP32-S3 (does it run, speed, memory) | **Done** for FP32 / INT8 / INT16 with the Arduino library (section 6). Speed still to be re-tested with Espressif's tools |
-| 2b | Firmware with if/else model choice and live webcam demo | **Next** (separate work, not in this repo yet) |
+| 2a | First test of the models on the ESP32-S3 (does it run, speed, memory) | **Done** with two software setups (section 6). All three models run with Espressif ESP-IDF; INT8 is about 33x faster than FP32 |
+| 2b | Prototype: board program with if/else model choice + live webcam demo | **Done** (section 7). Works end to end; the brightness / sharpness thresholds still need better rules (section 6.3) |
 
 ---
 
@@ -95,6 +95,9 @@ The before / after and format comparisons are the meaningful results.
 | `models/robust/*.tflite` | The final three models |
 | `vww_96.h5` | Original FP32 model (MLPerf Tiny Visual Wake Words reference; check its licence) |
 | `results/` | Printed results |
+| `prototype/board/` | ESP32-S3 program (`main_functions.cc`) and its build settings (`CMakeLists.txt`, `sdkconfig.defaults`, `partitions.csv`) |
+| `prototype/laptop/laptop_demo.py` | Webcam, damage on purpose, send to the board, show the answer; key `t` tests all three models on the same picture |
+| `prototype/laptop/summarize_log.py` | Counts a `board_log.csv` made by `laptop_demo.py` |
 
 ## 5. Things to be honest about
 
@@ -105,54 +108,134 @@ The before / after and format comparisons are the meaningful results.
 - INT8 / INT16 were calibrated on clean pictures only.
 - The 40-picture tests are very noisy (one picture is 2.5 points).
 - Only FP32, INT16 (16x8) and INT8 were tested. FP16 and INT4 were not.
-- Because accuracy is the same across formats, any reason to switch formats per picture would have
-  to come from speed, memory or energy. Memory and a first speed test are in section 6. Energy has
-  not been measured.
+- Because accuracy is the same across formats, any reason to switch formats per picture has to come from
+  speed, memory or energy. Speed and memory are measured in section 6. Energy has not been measured.
 
-## 6. Results on the ESP32-S3 board (first test, Arduino IDE)
+## 6. Results on the ESP32-S3 board
 
-**Setup.** ESP32-S3 board "N16R8" (16 MB flash, 8 MB octal PSRAM), running at 240 MHz.
-Arduino IDE with the Espressif `esp32` board package 2.0.17 and the `TensorFlowLite_ESP32`
-library. The three models in `models/robust/` were turned into C arrays and stored in flash. For
-each model, a plain grey 96x96 colour picture was run 5 times, and the working memory ("arena")
-was reserved in PSRAM. The input was refilled before every run.
+Board: ESP32-S3 "N16R8" (16 MB flash, 8 MB octal PSRAM) at 240 MHz. The three models in
+`models/robust/` were turned into C arrays and stored in flash. Each model was run 5 times on a plain
+grey 96x96 colour picture, with the working memory ("arena", 3 MB reserved) in PSRAM and the input
+refilled before every run. Two software setups were tried.
+
+### 6.1 Espressif ESP-IDF v6.0.3 with `esp-tflite-micro` (main result)
+
+| | FP32 | INT8 | INT16 (16x8) |
+|---|---|---|---|
+| Runs on the board? | Yes | Yes | **Yes** |
+| Time for one picture | 1,738 ms (average) | **53 ms** | 4,994 ms |
+| Working memory needed | 322,112 bytes (315 KB) | **101,284 bytes (99 KB)** | 176,804 bytes (173 KB) |
+| Model file | 874,196 bytes (854 KB) | 317,984 bytes (311 KB) | 352,112 bytes (344 KB) |
+
+- INT8 is about **33x faster** than FP32 and about **94x faster** than INT16 here. Its working memory is
+  about 69% lower than FP32 (INT16: about 45% lower).
+- INT8's speed is most likely from Espressif's ESP-NN speed-up code, which is part of this package
+  (Espressif's page reports 54 ms for a different INT8 model). This was **not** isolated by building
+  without ESP-NN.
+- INT16 runs here (it did not run in the Arduino library). It is slow because the log shows it falling
+  back to a plain "reference" kernel with no board-specific speed-up.
+- The log shows task-watchdog warnings during the FP32 and INT16 runs. The long inference starves the
+  idle task. They are warnings only: all runs finished and the timings were kept. Not fixed in this test.
+- Build settings that may change FP32 / INT16 times: this build used Espressif's default debug
+  optimisation (`-Og`), and the arena is in PSRAM, which is slower than internal RAM. Neither was
+  varied. INT8 should be less affected by the first, but this was not tested.
+- The picture was plain grey, so these runs say nothing about accuracy. Accuracy comes from the laptop
+  evaluation in section 1.
+
+### 6.2 Arduino IDE (first test)
+
+`esp32` board package 2.0.17 with the `TensorFlowLite_ESP32` library.
 
 | | FP32 | INT8 | INT16 (16x8) |
 |---|---|---|---|
 | Runs on the board? | Yes | Yes | **No** |
 | Time for one picture | 4,569 ms | 4,332 ms | n/a |
-| Working memory needed | 322,488 bytes (315 KB) | 101,340 bytes (99 KB) | n/a |
-| Model file | 874,196 bytes (854 KB) | 317,984 bytes (311 KB) | 352,112 bytes (344 KB) |
+| Working memory needed | 322,488 bytes | 101,340 bytes | n/a |
 
-INT8 against FP32: file about 64% smaller, working memory about 69% lower, time about 5% shorter.
+INT16 failed with: `Type INT16 (7) not supported. Node DEPTHWISE_CONV_2D (number 1) failed to invoke
+with status 1`. That library version has no 16-bit depthwise convolution. INT8 was only about 5% faster
+than FP32 there, which fits that library having no board-specific speed-up code. The ESP-IDF setup
+in 6.1 is the one to use.
 
-**INT16 failed with:** `Type INT16 (7) not supported. Node DEPTHWISE_CONV_2D (number 1) failed to
-invoke with status 1`. That library version has no 16-bit depthwise convolution. It is a library
-limit, not a board or model fault.
+### 6.3 Live test through the laptop webcam (17 pictures, all three models on the same picture)
 
-**Read these numbers carefully.**
+Setup: webcam picture, cut to 96x96 on the laptop, damaged in software (blur, darkness, noise), sent over
+USB to the board. Each picture was sent to FP32, INT16 and INT8 in turn. The person labels were entered
+by hand. One webcam, one scene, one person. **17 pictures is a very small test.**
+Raw log: [`results/board_test_17pictures_all_three_models.csv`](results/board_test_17pictures_all_three_models.csv).
 
-- The time is almost the same for FP32 and INT8. A likely cause is that this Arduino library has
-  no board-specific speed-up code (Espressif's ESP-NN), but this has **not been confirmed**.
-  Espressif's own page reports 2300 ms without ESP-NN and 54 ms with it for a different,
-  quantized model. Do not conclude that INT8 is not faster on the ESP32-S3. The speed test needs to
-  be repeated with Espressif's ESP-IDF tools.
-- The test picture was plain grey, so these runs say nothing about accuracy. Accuracy comes from the
-  laptop evaluation in section 1.
-- Each run takes exactly the same time, so five runs are enough for a timing, but the speed was
-  measured on one board only.
-- Memory: all three formats fit easily in the 8 MB of PSRAM. INT8 needs about a third of the
-  working memory FP32 does, which is the clearest gain so far.
+| Model | Right | Time per picture |
+|---|---|---|
+| FP32 | 12 of 17 | 1,731 ms |
+| INT16 (16x8) | 11 of 17 | 4,955 ms |
+| INT8 | 11 of 17 | **42 ms** (working memory in internal RAM) |
 
-## 7. Next phase: firmware and webcam demo (not started in this repo)
+- **The three models gave the same answer on 16 of 17 pictures**, and their confidence numbers were very
+  close (for example 0.985 / 0.979 / 0.984 on a clear picture). The one disagreement was a coin-flip
+  (0.500 / 0.504 / 0.508). The one-picture difference in the table is that coin-flip, not a real gap.
+- **Noise was the hard case for every model.** Four of the five pictures all three got wrong had noise added
+  (blur+noise, dark+noise, blur+dark+noise twice); the fifth was an undamaged ("clear") picture where all three
+  said no person (about 0.4); the reason is unknown (its sharpness reading, 449, was far below the other clear
+  person picture, 4,467, so the picture itself may have been different). Plain blur and plain darkness were handled well (all right).
+- **INT8 took 42 ms here against 53 ms in the earlier grey-picture test.** A likely reason is that its working
+  memory was moved from PSRAM to the board's internal RAM, but this was not tested on its own.
+- **The brightness / sharpness rule did not work as written.** Brightness separates clear (about 140 to 180)
+  from dark (about 40 to 55) pictures well. Sharpness does not: clear pictures scored 450 to 4,600, blurry
+  ones 180 to 2,100, noisy ones about 5,500 to 9,300 (noise looks like detail), and darkness lowers it too. The
+  starting thresholds (40 / 120) were far too low, so the rule always chose INT8.
+- **No rule beat "always INT8" on this data.** A rule using the picture quality, and a "run FP32 when INT8
+  is unsure" rule, both scored 12 of 17, but only because of the single coin-flip picture. Because the
+  formats agree almost everywhere, there is no accuracy reason to switch formats per picture. Any switching
+  rule has to be justified by time or memory, and INT8 is already about 40x faster than FP32.
+- Not tested: more than one person or scene, real (not simulated) low-light pictures, and a larger
+  number of pictures per kind of damage (20+ would be needed to rank the formats).
 
-The board firmware and the laptop webcam demo will be written separately for this phase.
-It will use the models in `models/robust/`. Things to know before starting:
+## 7. The prototype: board program and webcam demo
 
-- Speed should be re-measured with ESP-IDF and `esp-tflite-micro` (which includes ESP-NN). That
-  route may also run INT16, but this is **untested**.
+What it does:
+
+1. `laptop_demo.py` takes a webcam picture, cuts it to 96x96 colour, optionally blurs / darkens / adds noise
+   on purpose (keys `b`, `d`, `n`), and sends it over the USB cable.
+2. The board measures **brightness** and **sharpness** and uses **if / else rules** to pick FP32, INT16 or
+   INT8 (rule and thresholds at the top of `prototype/board/main_functions.cc`).
+3. The board runs the chosen model and sends back one line: model, answer, confidence, brightness, sharpness,
+   time. The laptop shows it in a window.
+4. Key `t` instead sends the same picture to all three models and writes the answers to `board_log.csv`
+   (`p` / `o` first to say whether a person is in the picture). `summarize_log.py` counts them.
+
+Message format (laptop to board): `0xAA 0x55`, one mode byte (0 = if/else rules, 1 = FP32, 2 = INT16,
+3 = INT8), then 27,648 picture bytes (96 x 96 x 3, R, G, B). 115200 baud, so one picture takes about 2.4 s to send.
+
+How it was built (ESP-IDF v6.0.3 installed with Espressif's EIM installer):
+
+1. `idf.py create-project-from-example "espressif/esp-tflite-micro:hello_world"`, then
+   `idf.py set-target esp32s3`.
+2. Turn each model into a C array that stays in flash (the `const` matters), and copy the three files into `main/`:
+   `xxd -i model_fp32.tflite | sed 's/unsigned char/alignas(16) const unsigned char/' > model_fp32.h`
+   (same for `model_int8` and `model_int16`). These `.h` files are large and are not in the repo.
+3. Copy the four files from `prototype/board/` over the project's (`main/main_functions.cc`,
+   `main/CMakeLists.txt`, and `sdkconfig.defaults` and `partitions.csv` in the project root), then
+   `rm -f sdkconfig`, `idf.py set-target esp32s3`, `idf.py build`.
+4. Upload through the board's native **USB** socket (`idf.py -p <port> flash`; hold BOOT and tap RESET first
+   if it fails). Uploads through the **COM** socket failed with checksum errors. The program's text and the
+   picture transfer use the **COM / UART** socket, so use that one for the demo.
+5. On the laptop (separate Python environment): `pip install pyserial opencv-python numpy`, then
+   `python laptop_demo.py --port <COM socket port>`. Close any `idf.py monitor` first.
+
+Things to know:
+
+- The operations list in `main_functions.cc` needs `SHAPE`, `STRIDED_SLICE` and `PACK` besides the usual
+  convolution, pooling, reshape, fully-connected and softmax operations.
+- The thresholds in the if/else rule are **placeholders**. Brightness works as a "too dark" test; the
+  sharpness number does not separate blur from noise (section 6.3), so it needs a better measure or should
+  be dropped.
+- With these numbers INT8 beats FP32 and INT16 on speed and memory while accuracy is about equal, so a
+  "pick a format per picture" rule needs a reason beyond accuracy. An idea not yet tested properly: run
+  INT8 first and run FP32 only when INT8 is unsure (`summarize_log.py` can score this from a log).
 - The ESP32-S3 has no native FP16 or INT4 hardware.
-- FP32 probably needs TensorFlow Lite Micro. INT8 / INT16 could use ESP-DL, but ESP-DL's own
-  quantizer (ESP-PPQ) takes an **ONNX** model, and its 16-bit mode differs from the 16x8 model here.
-- The fine-tuned FP32 weights are currently saved only as `model_fp32.tflite`, so an ONNX version
-  would have to be converted from that file (or training re-run to also save the Keras model).
+- For a fair 16-bit speed number, Espressif's ESP-DL could be tried, but its quantizer (ESP-PPQ) takes an ONNX
+  model, and its 16-bit mode differs from the 16x8 model here. The fine-tuned FP32 weights are currently saved
+  only as `model_fp32.tflite`, so an ONNX file would have to be converted from that (or training re-run to
+  also save the Keras model).
+- Not done: more pictures and scenes, real low-light camera pictures (or pictures from the board's own
+  camera), and energy measurements.
