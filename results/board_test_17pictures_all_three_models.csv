@@ -1,0 +1,18 @@
+time,scene,note,truth,bright,sharp,fp32_answer,fp32_conf,fp32_ms,int16_answer,int16_conf,int16_ms,int8_answer,int8_conf,int8_ms
+2026-12-13 16:35:30,clear,,person,144,4466.8,person,0.985,1731,person,0.979,4955,person,0.984,42
+2026-12-13 16:36:04,blur,,person,142,1597.4,person,0.986,1731,person,0.979,4955,person,0.977,42
+2026-12-13 16:36:41,noise,,person,151,9256.2,person,0.545,1731,person,0.540,4955,person,0.547,42
+2026-12-13 16:37:43,dark,,person,41,374.8,person,0.842,1731,person,0.816,4955,person,0.801,42
+2026-12-13 16:38:17,blur+noise,,person,148,6932.4,no_person,0.197,1731,no_person,0.201,4955,no_person,0.223,42
+2026-12-13 16:38:43,dark+noise,,person,44,5093.5,no_person,0.451,1731,no_person,0.453,4955,no_person,0.453,42
+2026-12-13 16:39:08,blur+dark+noise,,person,44,4788.9,no_person,0.483,1731,no_person,0.497,4955,no_person,0.492,42
+2026-12-13 16:39:36,clear,,person,161,449.3,no_person,0.403,1731,no_person,0.434,4955,no_person,0.406,42
+2026-12-13 16:40:04,clear,,no_person,160,456.4,no_person,0.190,1731,no_person,0.218,4955,no_person,0.312,42
+2026-12-13 16:40:26,blur,,no_person,161,177.9,no_person,0.243,1731,no_person,0.243,4955,no_person,0.250,42
+2026-12-13 16:40:48,noise,,no_person,161,5980.4,no_person,0.054,1731,no_person,0.054,4955,no_person,0.055,42
+2026-12-13 16:41:14,dark,,no_person,48,36.9,no_person,0.320,1731,no_person,0.316,4955,no_person,0.312,42
+2026-12-13 16:41:38,blur+noise,,no_person,179,5515.4,no_person,0.082,1731,no_person,0.088,4955,no_person,0.078,42
+2026-12-13 16:42:03,dark+noise,,no_person,49,5436.8,no_person,0.500,1731,person,0.504,4955,person,0.508,42
+2026-12-13 16:42:42,blur+dark,,no_person,53,19.4,no_person,0.356,1731,no_person,0.336,4955,no_person,0.312,42
+2026-12-13 16:43:08,blur+dark+noise,,no_person,51,5377.5,no_person,0.407,1731,no_person,0.422,4955,no_person,0.453,42
+2026-12-13 16:43:38,blur+dark+noise,,person,43,5006.0,no_person,0.465,1731,no_person,0.470,4955,no_person,0.492,42
