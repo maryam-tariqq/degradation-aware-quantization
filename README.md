@@ -11,6 +11,8 @@ fine-tuning** makes the model robust.
 | 2a | First test of the models on the ESP32-S3 (does it run, speed, memory) | **Done** with two software setups (section 6). All three models run with Espressif ESP-IDF; INT8 is about 33x faster than FP32 |
 | 2b | Prototype: board program with if/else model choice + live webcam demo | **Done** (section 7). Works end to end; the brightness / sharpness thresholds still need better rules (section 6.3) |
 
+Background reading and how it shaped the project: [`Documents/literature_review.md`](Documents/literature_review.md)
+
 ---
 
 ## 1. What has been done
@@ -70,6 +72,10 @@ The before / after and format comparisons are the meaningful results.
 
 ## 3. Pipeline (in order)
 
+The scripts are in [`Code/`](Code/). Copy them next to your picture folders, or call them by path.
+`train_robust.py` writes its three fine-tuned models to `robust_models/`; the copies of those final
+models kept in this repo are in [`models/`](models/).
+
 | Step | Command (run from the folder with `person` and `non_person`) | Where |
 |---|---|---|
 | 1. Calibration + test pictures | `python3 make_picture_sets.py --person person --nonperson non_person --out kaggle_upload` | laptop |
@@ -82,22 +88,40 @@ The before / after and format comparisons are the meaningful results.
 
 ## 4. Files in this repo
 
-| File | What it does |
+```
+.
+├── README.md
+├── Code/                    scripts for pictures, conversion, training and comparison
+├── models/                  the final three fine-tuned models (.tflite)
+├── results/                 printed results and the raw board log
+├── prototype/
+│   ├── board/               ESP32-S3 program
+│   └── laptop/              webcam demo and log summary
+└── Documents/               literature review
+```
+
+| Path | What it does |
 |---|---|
-| `make_picture_sets.py` | Builds `calib_pictures` and `test_pictures` |
-| `convert_models.py` | `.h5` model to FP32 / INT16 / INT8 `.tflite` (includes a fix for old `.h5` files in new Keras) |
-| `compare_models.py` | Quick check: do INT16 / INT8 agree with FP32? |
-| `compare_accuracy.py` | Real accuracy at several strengths of blur, darkness and noise (small test) |
-| `make_train_subset.py` | Copies a random subset of pictures for training |
-| `train_robust.py` | Degradation-aware fine-tuning of FP32, then converts to FP32 / INT16 / INT8 |
-| `make_eval_subset.py` | Builds the fresh 1,000-picture evaluation set |
-| `compare_formats.py` | Final comparison: 15 damage levels, accuracy and disagreements with FP32 |
-| `models/robust/*.tflite` | The final three models |
-| `vww_96.h5` | Original FP32 model (MLPerf Tiny Visual Wake Words reference; check its licence) |
-| `results/` | Printed results |
+| `Code/make_picture_sets.py` | Builds `calib_pictures` and `test_pictures` |
+| `Code/convert_models.py` | `.h5` model to FP32 / INT16 / INT8 `.tflite` (includes a fix for old `.h5` files in new Keras) |
+| `Code/compare_models.py` | Quick check: do INT16 / INT8 agree with FP32? |
+| `Code/compare_accuracy.py` | Real accuracy at several strengths of blur, darkness and noise (small test) |
+| `Code/make_train_subset.py` | Copies a random subset of pictures for training |
+| `Code/train_robust.py` | Degradation-aware fine-tuning of FP32, then converts to FP32 / INT16 / INT8 |
+| `Code/make_eval_subset.py` | Builds the fresh 1,000-picture evaluation set |
+| `Code/compare_formats.py` | Final comparison: 15 damage levels, accuracy and disagreements with FP32 |
+| `models/model_fp32.tflite`, `models/model_int16.tflite`, `models/model_int8.tflite` | The final three models (854 KB, 344 KB, 311 KB), all made from the same fine-tuned FP32 model |
+| `results/results_robust_1000pictures.txt` | The 1,000-picture comparison table (15 damage levels) |
+| `results/board_test_17pictures_all_three_models.csv` | Raw log of the live webcam test on the board (section 6.3) |
 | `prototype/board/` | ESP32-S3 program (`main_functions.cc`) and its build settings (`CMakeLists.txt`, `sdkconfig.defaults`, `partitions.csv`) |
 | `prototype/laptop/laptop_demo.py` | Webcam, damage on purpose, send to the board, show the answer; key `t` tests all three models on the same picture |
 | `prototype/laptop/summarize_log.py` | Counts a `board_log.csv` made by `laptop_demo.py` |
+| `Documents/literature_review.md` | Review of the four papers we read and how they relate to this project |
+
+**Not in this repo:** the original FP32 model `vww_96.h5` (the MLPerf Tiny Visual Wake Words reference
+model; check its licence) and the pictures. Download the model from the
+[MLPerf Tiny repository](https://github.com/mlcommons/tiny/tree/master/benchmark/training/visual_wake_words/trained_models)
+and the pictures as described in section 2.
 
 ## 5. Things to be honest about
 
@@ -108,13 +132,16 @@ The before / after and format comparisons are the meaningful results.
 - INT8 / INT16 were calibrated on clean pictures only.
 - The 40-picture tests are very noisy (one picture is 2.5 points).
 - Only FP32, INT16 (16x8) and INT8 were tested. FP16 and INT4 were not.
+- The method is degradation-aware **fine-tuning followed by post-training quantization**. Full
+  degradation-aware quantization-aware training (QAT), where the rounding is simulated during
+  training, was not done (see section 8).
 - Because accuracy is the same across formats, any reason to switch formats per picture has to come from
   speed, memory or energy. Speed and memory are measured in section 6. Energy has not been measured.
 
 ## 6. Results on the ESP32-S3 board
 
 Board: ESP32-S3 "N16R8" (16 MB flash, 8 MB octal PSRAM) at 240 MHz. The three models in
-`models/robust/` were turned into C arrays and stored in flash. Each model was run 5 times on a plain
+[`models/`](models/) were turned into C arrays and stored in flash. Each model was run 5 times on a plain
 grey 96x96 colour picture, with the working memory ("arena", 3 MB reserved) in PSRAM and the input
 refilled before every run. Two software setups were tried.
 
@@ -239,3 +266,26 @@ Things to know:
   also save the Keras model).
 - Not done: more pictures and scenes, real low-light camera pictures (or pictures from the board's own
   camera), and energy measurements.
+
+## 8. Future work
+
+Collected from the sections above, roughly in order of value:
+
+1. **Degradation-aware QAT.** Simulate the rounding during training on damaged pictures, instead of
+   fine-tuning in FP32 and quantizing afterwards (see the literature review, section 3).
+2. **Real camera pictures.** Test with the board's own camera and with real low-light and blurred
+   pictures, and with damage types that were not used in training, so the robustness figures are not
+   flattered by using one recipe for both (section 5).
+3. **Calibrate INT8 / INT16 on damaged pictures** and check whether the dark-picture disagreements
+   with FP32 shrink (section 1, point 5).
+4. **A better selection rule.** The sharpness measure does not separate blur from noise (section 6.3).
+   Replace it, or test "run INT8 first, run FP32 only when INT8 is unsure" with `summarize_log.py`.
+5. **A larger board test.** More pictures, scenes and people; 20 or more pictures per kind of damage
+   are needed to rank the formats (section 6.3).
+6. **Energy per picture.** Accuracy is equal across formats, so any case for switching rests on speed,
+   memory or energy; energy has not been measured.
+7. **Isolate the speed-up.** Build with and without ESP-NN, vary the optimisation level, and compare
+   the working memory in PSRAM against internal RAM (sections 6.1 and 6.3).
+8. **FP16 and INT4.** The ESP32-S3 has no native hardware for either, so compare them offline, or
+   try Espressif's ESP-DL (needs an ONNX model; the fine-tuned weights are currently saved only as
+   `model_fp32.tflite`, so convert from that or re-run training and also save the Keras model).
