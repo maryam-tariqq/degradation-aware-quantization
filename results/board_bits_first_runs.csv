@@ -1,0 +1,5 @@
+time,scene,truth,model_asked,model_used,answer,correct,conf,bright,bits,bits_by,quant_us,model_ms,proc_ms
+,,,AUTO (if/else),INT8,person,,0.855,153,8,laptop_test,6,42,74
+,,,AUTO (if/else),INT8,person,,0.852,155,6,laptop_test,1191,42,75
+,,,AUTO (if/else),FP32,no_person,,0.392,46,4,laptop_test,1189,1731,1753
+,,,AUTO (if/else),INT8,person,,0.949,156,4,laptop_test,1189,42,75

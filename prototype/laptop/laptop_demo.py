@@ -14,6 +14,8 @@ Keys in the window:
          the log file (you must tell it first whether a person is in the picture: p or o)
   p      the picture HAS a person      o   the picture has NO person
   a      automatic sending on / off
+  s      SWEEP: send the same picture at 8, 6, 5, 4, 3, 2, 1 bits and save every answer (press p or o first)
+  f      change the picture bits the BOARD uses (test only: board decides -> 8 -> 6 -> 4 -> 3 -> 2 -> 1 -> board decides)
   b      blur on / off      d  dark on / off      n  noise on / off      c  clear all damage
   0      let the board's if/else rules choose the model (normal)
   1 / 2 / 3   force FP32 / INT16 / INT8
@@ -45,10 +47,55 @@ NOISE_SIGMA = 25.0
 
 MODE_NAMES = {0: "AUTO (if/else)", 1: "FP32", 2: "INT16", 3: "INT8"}
 MODEL_OF_MODE = {1: "FP32", 2: "INT16", 3: "INT8"}
-LOG_COLUMNS = ["time", "scene", "note", "truth", "bright", "sharp",
-               "fp32_answer", "fp32_conf", "fp32_ms",
-               "int16_answer", "int16_conf", "int16_ms",
-               "int8_answer", "int8_conf", "int8_ms"]
+LOG_COLUMNS = ["time", "scene", "note", "truth", "bright", "sharp", "bits", "quant_us",
+               "fp32_answer", "fp32_conf", "fp32_ms", "fp32_proc_ms", "fp32_temp_c",
+               "int16_answer", "int16_conf", "int16_ms", "int16_proc_ms", "int16_temp_c",
+               "int8_answer", "int8_conf", "int8_ms", "int8_proc_ms", "int8_temp_c"]
+
+
+# One row per picture sent to the board. No temperature and no power (not accurate enough yet).
+BITS_LOG_COLUMNS = ["time", "scene", "truth", "model_asked", "model_used", "answer", "correct", "conf",
+                    "bright", "bits", "bits_by", "quant_us", "model_ms", "proc_ms"]
+SWEEP_BITS = [8, 6, 5, 4, 3, 2, 1]
+
+
+def append_bits_log(path, scene, truth, mode, res):
+    """Write one row about one picture: the bits the board used and how long it took."""
+    answer = res.get("answer", "")
+    correct = ""
+    if truth in ("person", "no_person"):
+        correct = int(answer == truth)
+    row = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "scene": scene, "truth": truth or "",
+           "model_asked": MODE_NAMES[mode], "model_used": res.get("model", ""), "answer": answer,
+           "correct": correct, "conf": res.get("conf", ""), "bright": res.get("bright", ""),
+           "bits": res.get("bits", ""), "bits_by": res.get("bits_by", ""),
+           "quant_us": res.get("quant_us", ""), "model_ms": res.get("time_ms", ""),
+           "proc_ms": res.get("proc_ms", "")}
+    new = not os.path.exists(path) or os.path.getsize(path) == 0
+    with open(path, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=BITS_LOG_COLUMNS)
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
+def sweep_bits(ser, img, mode, scene, truth, path):
+    """Send the SAME picture to the board at every bit size and log each answer.
+    The model is fixed (INT8 unless you chose another) so only the bits change."""
+    use_mode = mode if mode in (1, 2, 3) else 3
+    out = []
+    for b in SWEEP_BITS:
+        time.sleep(0.5)
+        res = ask_board(ser, img, use_mode, bits=b)
+        if res is None:
+            time.sleep(2.0)
+            res = ask_board(ser, img, use_mode, bits=b)
+        if res is None:
+            print("WARNING: no answer at %d bits." % b)
+            continue
+        append_bits_log(path, scene, truth, use_mode, res)
+        out.append((b, res.get("answer"), res.get("conf"), res.get("quant_us")))
+    return out
 
 
 def to_96(frame_bgr):
@@ -110,10 +157,11 @@ def parse_result(line):
     return fields
 
 
-def ask_board(ser, img_bgr, mode, timeout=40.0):
+def ask_board(ser, img_bgr, mode, timeout=40.0, bits=8):
     """Send one picture and wait for the board's answer. Returns a dict or None."""
     ser.reset_input_buffer()
-    ser.write(bytes([0xAA, 0x55, mode]) + picture_bytes(img_bgr))
+    # mode byte: low part = model, high part = picture bits (the BOARD reduces the picture)
+    ser.write(bytes([0xAA, 0x55, mode | ((bits & 0x0F) << 4)]) + picture_bytes(img_bgr))
     ser.flush()
     end = time.time() + timeout
     while time.time() < end:
@@ -127,15 +175,17 @@ def ask_board(ser, img_bgr, mode, timeout=40.0):
     return None
 
 
-def scene_name(flags):
+def scene_name(flags, bits=8):
     names = [n for n, on in zip(("blur", "dark", "noise"), flags) if on]
+    if 0 < bits < 8:
+        names.append("%dbit" % bits)
     return "+".join(names) if names else "clear"
 
 
 def log_row(scene, note, truth, results):
     """Build one CSV row from the three models' answers (results = {'FP32': dict or None, ...})."""
     row = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "scene": scene, "note": note,
-           "truth": truth, "bright": "", "sharp": ""}
+           "truth": truth, "bright": "", "sharp": "", "bits": "", "quant_us": ""}
     for model in ("FP32", "INT16", "INT8"):
         key = model.lower()
         r = results.get(model)
@@ -143,10 +193,15 @@ def log_row(scene, note, truth, results):
             row[key + "_answer"] = r.get("answer", "")
             row[key + "_conf"] = r.get("conf", "")
             row[key + "_ms"] = r.get("time_ms", "")
+            row[key + "_proc_ms"] = r.get("proc_ms", "")
+            row[key + "_temp_c"] = r.get("temp_after_c", "")
+            row["bits"] = r.get("bits", row.get("bits", ""))
+            row["quant_us"] = r.get("quant_us", row.get("quant_us", ""))
             row["bright"] = r.get("bright", row["bright"])
             row["sharp"] = r.get("sharp", row["sharp"])
         else:
             row[key + "_answer"] = row[key + "_conf"] = row[key + "_ms"] = ""
+            row[key + "_proc_ms"] = row[key + "_temp_c"] = ""
     return row
 
 
@@ -159,7 +214,7 @@ def append_log(path, row):
         w.writerow(row)
 
 
-def test_all(ser, img, scene, note, truth, log_path, skip_int16):
+def test_all(ser, img, scene, note, truth, log_path, skip_int16, bits=8):
     """Send the SAME picture to every model and log the answers."""
     results = {}
     for mode in (1, 2, 3):
@@ -167,11 +222,11 @@ def test_all(ser, img, scene, note, truth, log_path, skip_int16):
             continue
         name = MODEL_OF_MODE[mode]
         time.sleep(1.0)  # give the board a moment to get ready for the next picture
-        res = ask_board(ser, img, mode)
+        res = ask_board(ser, img, mode, bits=bits)
         if res is None:  # try once more before giving up
             print("%s gave no answer, trying once more..." % name)
             time.sleep(2.0)
-            res = ask_board(ser, img, mode)
+            res = ask_board(ser, img, mode, bits=bits)
         if res is None:
             print("WARNING: %s gave NO answer for this picture." % name)
         elif res.get("model") != name:
@@ -181,14 +236,20 @@ def test_all(ser, img, scene, note, truth, log_path, skip_int16):
     return results
 
 
-def draw(img_bgr, result, flags, mode, truth, multi=None, waiting=False):
-    big = cv2.resize(img_bgr, (384, 384), interpolation=cv2.INTER_NEAREST)
-    panel = np.full((180, 384, 3), 30, np.uint8)
-    lines = ["Damage: %s   Mode: %s" % (scene_name(flags), MODE_NAMES[mode]),
-             "Truth: %s" % (truth if truth else "not set (press p or o)")]
-    color = (255, 255, 255)
+def draw(img_bgr, result, flags, mode, truth, multi=None, waiting=False, bits=8):
+    """Picture on the left, text on the right (wide window, so no text is cut off)."""
+    side = 400
+    big = cv2.resize(img_bgr, (side, side), interpolation=cv2.INTER_NEAREST)
+    panel = np.full((side, 560, 3), 30, np.uint8)
+    white = (255, 255, 255)
+    grey = (170, 170, 170)
+    lines = [("Damage: %s" % scene_name(flags), white),
+             ("Model asked: %s" % MODE_NAMES[mode], white),
+             ("Bits: %s" % ("BOARD decides" if bits == 0 else "%d (forced for a test)" % bits), white),
+             ("Truth: %s" % (truth if truth else "not set (press p or o)"), white),
+             ("", white)]
     if waiting:
-        lines.append("Waiting for the board...")
+        lines.append(("Waiting for the board...", (80, 220, 220)))
     elif multi:
         for model in ("FP32", "INT16", "INT8"):
             r = multi.get(model)
@@ -196,20 +257,25 @@ def draw(img_bgr, result, flags, mode, truth, multi=None, waiting=False):
                 ok = ""
                 if truth:
                     ok = "  RIGHT" if r.get("answer") == truth else "  WRONG"
-                lines.append("%s: %s (%s)  %s ms%s" % (model, r.get("answer"), r.get("conf"),
-                                                      r.get("time_ms"), ok))
+                lines.append(("%s: %s (%s)  %s ms%s" % (model, r.get("answer"), r.get("conf"),
+                                                       r.get("time_ms"), ok), white))
     elif result:
         person = result.get("answer") == "person"
-        color = (80, 220, 80) if person else (80, 160, 255)
-        lines.append("ANSWER: %s  (conf %s)" % ("PERSON" if person else "NO PERSON", result.get("conf")))
-        lines.append("Model chosen: %s  (%s)" % (result.get("model"), result.get("why")))
-        lines.append("Time: %s ms   bright %s  sharp %s" % (result.get("time_ms"), result.get("bright"), result.get("sharp")))
+        col = (80, 220, 80) if person else (80, 160, 255)
+        lines.append(("ANSWER: %s  (conf %s)" % ("PERSON" if person else "NO PERSON", result.get("conf")), col))
+        lines.append(("Model chosen: %s (%s)" % (result.get("model"), result.get("why")), white))
+        lines.append(("Bits used: %s (%s)" % (result.get("bits"), result.get("bits_by")), white))
+        lines.append(("Quantize time: %s us" % result.get("quant_us"), white))
+        lines.append(("Model time: %s ms" % result.get("time_ms"), white))
+        lines.append(("All board work: %s ms" % result.get("proc_ms"), white))
+        lines.append(("Brightness: %s" % result.get("bright"), white))
     else:
-        lines.append("SPACE = send, t = test all three models")
-    for i, t in enumerate(lines):
-        cv2.putText(panel, t, (8, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    color if (i == 2 and result and not multi) else (255, 255, 255), 1, cv2.LINE_AA)
-    return np.vstack([big, panel])
+        lines.append(("Press SPACE to send a picture", white))
+    for i, (t, col) in enumerate(lines):
+        cv2.putText(panel, t, (12, 30 + 28 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 1, cv2.LINE_AA)
+    hint = "SPACE send | t 3 models | s sweep bits | f bits | b d n c | q quit"
+    cv2.putText(panel, hint, (12, side - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.48, grey, 1, cv2.LINE_AA)
+    return np.hstack([big, panel])
 
 
 def main():
@@ -222,8 +288,12 @@ def main():
     ap.add_argument("--blur", action="store_true")
     ap.add_argument("--dark", action="store_true")
     ap.add_argument("--noise", action="store_true")
+    ap.add_argument("--bits", type=int, default=0, choices=[0, 1, 2, 3, 4, 5, 6, 7, 8],
+                    help="ask the board to reduce the picture to this many bits per colour (0 = let the board use its own PICTURE_BITS setting)")
     ap.add_argument("--mode", type=int, default=0, choices=[0, 1, 2, 3])
-    ap.add_argument("--log", default="board_log.csv", help="file for the 'test all' answers")
+    ap.add_argument("--log", default="board_log_v2.csv", help="file for the 'test all' answers")
+    ap.add_argument("--bitslog", default="board_bits_log.csv",
+                    help="file where every picture's bits and board times are saved")
     ap.add_argument("--note", default="", help="free text saved in the log, e.g. real_dark")
     ap.add_argument("--skip-int16", action="store_true", help="in 'test all', skip the slow INT16 model")
     ap.add_argument("--truth", choices=["person", "no_person"], help="the true answer (for --once --all)")
@@ -249,6 +319,7 @@ def main():
 
     flags = [args.blur, args.dark, args.noise]
     mode = args.mode
+    bits = args.bits
 
     def current_picture():
         if still is not None:
@@ -262,11 +333,13 @@ def main():
     if args.once:
         img = current_picture()
         if args.all:
-            res = test_all(ser, img, scene_name(flags), args.note, args.truth or "", args.log, args.skip_int16)
+            res = test_all(ser, img, scene_name(flags, bits), args.note, args.truth or "", args.log, args.skip_int16, bits)
             print(res)
         else:
-            res = ask_board(ser, img, mode)
+            res = ask_board(ser, img, mode, bits=bits)
             print(res if res else "no answer")
+            if res:
+                append_bits_log(args.bitslog, scene_name(flags, 0), args.truth or "", mode, res)
         return
 
     auto, result, multi, truth = False, None, None, None
@@ -274,7 +347,7 @@ def main():
     cv2.namedWindow(window)
     while True:
         img = current_picture()
-        cv2.imshow(window, draw(img, result, flags, mode, truth, multi))
+        cv2.imshow(window, draw(img, result, flags, mode, truth, multi, bits=bits))
         key = cv2.waitKey(30) & 0xFF
         send = auto
         test = False
@@ -284,6 +357,15 @@ def main():
             send = True
         elif key == ord("t"):
             test = True
+        elif key == ord("s"):
+            if not truth:
+                print("Press p (a person is in the picture) or o (no person) first.")
+                continue
+            sc = scene_name(flags, 0)
+            print("Sweep: same picture at 8, 6, 5, 4, 3, 2, 1 bits (takes about %d seconds)..." % (len(SWEEP_BITS) * 4))
+            for b, ans, conf, qus in sweep_bits(ser, img, mode, sc, truth, args.bitslog):
+                print("  %d bits -> %s (conf %s)  quantize %s us" % (b, ans, conf, qus))
+            print("Saved to", args.bitslog)
         elif key == ord("p"):
             truth = "person"
         elif key == ord("o"):
@@ -296,6 +378,10 @@ def main():
             flags[1] = not flags[1]
         elif key == ord("n"):
             flags[2] = not flags[2]
+        elif key == ord("f"):
+            order = [0, 8, 6, 4, 3, 2, 1]
+            bits = order[(order.index(bits) + 1) % len(order)] if bits in order else 8
+            print("Test setting: %s" % ("the BOARD decides the bits" if bits == 0 else "board is told to use %d bits per colour" % bits))
         elif key == ord("c"):
             flags = [False, False, False]
         elif key in (ord("0"), ord("1"), ord("2"), ord("3")):
@@ -304,18 +390,19 @@ def main():
             if not truth:
                 print("Press p (a person is in the picture) or o (no person) first.")
                 continue
-            cv2.imshow(window, draw(img, result, flags, mode, truth, waiting=True))
+            cv2.imshow(window, draw(img, result, flags, mode, truth, waiting=True, bits=bits))
             cv2.waitKey(1)
-            multi = test_all(ser, img, scene_name(flags), args.note, truth, args.log, args.skip_int16)
+            multi = test_all(ser, img, scene_name(flags, bits), args.note, truth, args.log, args.skip_int16, bits)
             result = None
             print({m: (r or {}).get("answer") for m, r in multi.items()}, "truth:", truth)
         elif send:
-            cv2.imshow(window, draw(img, result, flags, mode, truth, waiting=True))
+            cv2.imshow(window, draw(img, result, flags, mode, truth, waiting=True, bits=bits))
             cv2.waitKey(1)
-            result = ask_board(ser, img, mode)
+            result = ask_board(ser, img, mode, bits=bits)
             multi = None
             if result:
                 print(result)
+                append_bits_log(args.bitslog, scene_name(flags, 0), truth, mode, result)
     if cap is not None:
         cap.release()
     cv2.destroyAllWindows()

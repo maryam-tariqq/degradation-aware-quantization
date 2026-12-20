@@ -7,15 +7,19 @@
 //   4. Runs that model and sends the answer back to the laptop.
 //
 // Messages from the laptop:  0xAA 0x55  <mode byte>  <27648 picture bytes (R,G,B order)>
-//   mode 0 = let the if/else rules choose, 1 = force FP32, 2 = force INT16, 3 = force INT8
+//   mode byte, low part  : 0 = let the if/else rules choose, 1 = force FP32, 2 = force INT16, 3 = force INT8
+//   mode byte, high part : picture bits. 0 = THE BOARD DECIDES (normal use, e.g. on a drone); 8 = keep the picture as it is (test only). 1 to 7 = the BOARD makes
+//                          the picture coarser first (image quantization): only 2^bits brightness levels.
+//                          Example: 0x43 = INT8 model, picture reduced to 4 bits per colour.
 // Message back (one line):
-//   RESULT model=INT8 answer=person conf=0.930 bright=123 sharp=88.0 time_ms=53 why=good_picture
+//   RESULT model=INT8 answer=person conf=0.930 bright=123 sharp=88.0 time_ms=53 why=good_picture bits=4 quant_us=900 proc_ms=60 temp_before_c=38.2 temp_after_c=38.9 power=na
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
+#include "driver/temperature_sensor.h"
 #include "driver/uart.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -42,6 +46,20 @@
 #define DARK_BELOW 60     // darker than this        -> bad picture
 #define BLURRY_BELOW 40   // less sharp than this    -> bad picture
 #define SLIGHT_BELOW 120  // less sharp than this    -> slightly soft picture
+
+// IMAGE QUANTIZATION RULE (decided ON THE BOARD, no laptop needed).
+// The board looks at how bright the picture is and picks how many bits per colour to keep.
+// The numbers come from the 1,000-picture Kaggle test (image_bits_test.py):
+//   normal / bright picture -> 4 bits is safe (no loss)
+//   dark picture            -> 5 bits (4 bits starts to lose answers)
+//   very dark picture       -> 8 bits (keep everything)
+// The two brightness limits are STARTING GUESSES for the webcam (clear pictures read about 140-180,
+// dark ones about 40-55). Change them after watching the "bright=" numbers the board prints.
+#define VERY_DARK_BELOW 35       // brightness below this  -> very dark picture
+#define DARK_BITS_BELOW 110      // brightness below this  -> dark picture
+#define BITS_FOR_VERY_DARK 8
+#define BITS_FOR_DARK 5
+#define BITS_FOR_NORMAL 4
 // =======================================================================================
 
 namespace {
@@ -51,6 +69,21 @@ constexpr int kHeight = 96;
 constexpr size_t kPictureBytes = kWidth * kHeight * 3;
 
 enum Which { M_FP32 = 0, M_INT16 = 1, M_INT8 = 2 };
+
+// ---- IMAGE QUANTIZATION (runs on the board) ------------------------------------------
+// Makes the picture coarser: every colour value (0 to 255) is rounded to the nearest of
+// 2^bits levels, then stored back as 0 to 255. bits 8 (or more) = no change.
+// Example, 4 bits = 16 levels: 137 -> 136, 20 -> 17, 250 -> 255.
+void quantizeImage(uint8_t* rgb, size_t count, int bits) {
+  if (bits >= 8 || bits < 1) return;
+  const int top = (1 << bits) - 1;      // highest level number
+  uint8_t table[256];                   // answer for every possible pixel value, made once
+  for (int v = 0; v < 256; v++) {
+    int level = (v * top + 127) / 255;             // which level is closest
+    table[v] = (uint8_t)((level * 255 + top / 2) / top);  // back to 0..255
+  }
+  for (size_t i = 0; i < count; i++) rgb[i] = table[rgb[i]];
+}
 
 // ---- BEGIN_PURE (tested on a laptop) -------------------------------------------------
 void measureQuality(const uint8_t* rgb, int* bright, float* sharp) {
@@ -78,6 +111,13 @@ void measureQuality(const uint8_t* rgb, int* bright, float* sharp) {
   }
   double mean = s1 / n;
   *sharp = (float)(s2 / n - mean * mean);
+}
+
+// Picks the picture bits from the brightness of the ORIGINAL picture.
+int chooseBits(int bright) {
+  if (bright < VERY_DARK_BELOW) return BITS_FOR_VERY_DARK;
+  if (bright < DARK_BITS_BELOW) return BITS_FOR_DARK;
+  return BITS_FOR_NORMAL;
 }
 
 // THE IF / ELSE LOGIC: picks the model from how good the picture is.
@@ -224,7 +264,27 @@ bool readExact(uint8_t* buf, size_t len, int timeout_ms) {
   return true;
 }
 
+// ---- chip temperature (the ESP32-S3's own sensor inside the chip) ----
+temperature_sensor_handle_t g_temp = nullptr;
+
+void initTemperature() {
+  // -10 to 80 degrees C is one of the chip's built-in ranges, good for normal use.
+  temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+  if (temperature_sensor_install(&cfg, &g_temp) != ESP_OK || temperature_sensor_enable(g_temp) != ESP_OK) {
+    g_temp = nullptr;
+    printf("Temperature sensor could not start (temperatures will show -999)\n");
+  }
+}
+
+// Returns the chip temperature in degrees C, or -999 if the sensor is not working.
+float readChipTemp() {
+  float c = -999.0f;
+  if (g_temp && temperature_sensor_get_celsius(g_temp, &c) != ESP_OK) c = -999.0f;
+  return c;
+}
+
 void initAll() {
+  initTemperature();
   uart_driver_install(UART_NUM_0, 4096, 0, 0, NULL, 0);
   printf("\nStarting. Free PSRAM: %u bytes\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   addOps();
@@ -252,8 +312,11 @@ void loop() {
   if (uart_read_bytes(UART_NUM_0, &b, 1, pdMS_TO_TICKS(1000)) != 1 || b != 0xAA) return;
   if (uart_read_bytes(UART_NUM_0, &b, 1, pdMS_TO_TICKS(200)) != 1 || b != 0x55) return;
 
-  uint8_t mode = 0;
-  if (!readExact(&mode, 1, 1000)) return;
+  uint8_t mode_byte = 0;
+  if (!readExact(&mode_byte, 1, 1000)) return;
+  const uint8_t mode = mode_byte & 0x0F;       // which model
+  int forced_bits = (mode_byte >> 4) & 0x0F;   // only used for experiments (0 = board decides)
+  if (forced_bits > 8) forced_bits = 8;
   if (!readExact(picture, kPictureBytes, 15000)) {
     printf("ERROR picture was not complete\n");
     fflush(stdout);
@@ -261,9 +324,22 @@ void loop() {
     return;
   }
 
+  // Everything from here to the answer is the BOARD's own processing time.
+  const int64_t proc_start = esp_timer_get_time();
+  const float temp_before = readChipTemp();
+
+  // 1. Look at the ORIGINAL picture.
   int bright = 0;
   float sharp = 0;
   measureQuality(picture, &bright, &sharp);
+
+  // 2. The board decides how many bits to keep (unless an experiment forces a number).
+  const int bits = (forced_bits != 0) ? forced_bits : chooseBits(bright);
+
+  // 3. IMAGE QUANTIZATION on the board: make the picture coarser, then the model uses it.
+  const int64_t q_start = esp_timer_get_time();
+  quantizeImage(picture, kPictureBytes, bits);
+  const long quant_us = (long)(esp_timer_get_time() - q_start);
 
   // Pick the model: either forced by the laptop, or by the if/else rules.
   const char* why = "forced_by_laptop";
@@ -289,7 +365,15 @@ void loop() {
     fflush(stdout);
     return;
   }
-  printf("RESULT model=%s answer=%s conf=%.3f bright=%d sharp=%.1f time_ms=%ld why=%s\n",
-         nets[which].name, (p1 > p0) ? "person" : "no_person", p1, bright, sharp, ms, why);
+  const float temp_after = readChipTemp();
+  const long proc_ms = (long)((esp_timer_get_time() - proc_start) / 1000);
+  // time_ms   = the model alone.  quant_us = the picture quantization alone (microseconds).
+  // proc_ms   = ALL the board's work on this picture (quantize + quality check + model).
+  // temp_*    = chip temperature before the work and right after it.
+  // power     = the chip cannot measure its own power: needs an outside meter (shown as na).
+  printf("RESULT model=%s answer=%s conf=%.3f bright=%d sharp=%.1f time_ms=%ld why=%s bits=%d quant_us=%ld "
+         "proc_ms=%ld temp_before_c=%.1f temp_after_c=%.1f bits_by=%s power=na\n",
+         nets[which].name, (p1 > p0) ? "person" : "no_person", p1, bright, sharp, ms, why, bits, quant_us,
+         proc_ms, temp_before, temp_after, (forced_bits != 0) ? "laptop_test" : "board_rule");
   fflush(stdout);
 }
