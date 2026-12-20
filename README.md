@@ -10,8 +10,57 @@ fine-tuning** makes the model robust.
 | 1 | Fine-tuning, quantization and large evaluation (laptop / Kaggle) | **Done** (this repo) |
 | 2a | First test of the models on the ESP32-S3 (does it run, speed, memory) | **Done** with two software setups (section 6). All three models run with Espressif ESP-IDF; INT8 is about 33x faster than FP32 |
 | 2b | Prototype: board program with if/else model choice + live webcam demo | **Done** (section 7). Works end to end; the brightness / sharpness thresholds still need better rules (section 6.3) |
+| 2c | **Image quantization on the board**: the board rounds each picture's pixels to fewer bits, and reports how long it took | **Done and first-tested on the board** (section 8): 1,000-picture accuracy-versus-bits on the laptop with the board's rule, plus a 12-picture run on the board itself. The board run is small; a larger one is still to do |
 
-Background reading and how it shaped the project: [`Documents/literature_review.md`](Documents/literature_review.md)
+---
+
+## Summary of findings (so far)
+
+1. **The weakness is the damage, not the number format.** The original model fell to about 50% (guessing)
+   on heavy blur, darkness and noise in all three formats alike (40-picture test).
+2. **Degradation-aware fine-tuning fixes most of it.** FP32 fine-tuned on clean plus randomly damaged
+   pictures: damaged-picture accuracy 68.4% to 79.3%, clean 85.1% to 86.0% (798 held-out pictures).
+3. **After fine-tuning, plain post-training quantization costs almost nothing.** On 1,000 fresh pictures at
+   15 damage levels (differences under about 2.5 points are noise):
+
+   | | FP32 | INT16 (16x8) | INT8 |
+   |---|---|---|---|
+   | Clear pictures | 87.0% | 86.7% | 86.6% |
+   | Average over damaged levels | 78.6% | 78.4% | 78.5% |
+   | Robustness gap (clear minus damaged) | 8.4 points | 8.3 points | 8.1 points |
+   | Model file | 854 KB | 344 KB | 311 KB |
+
+   INT8 disagrees with FP32 on more dark pictures (22 / 47 / 67 of 1,000 at brightness x0.5 / x0.3 / x0.2),
+   but the disagreements cancel out. Quantization did not visibly amplify the damage in this setup.
+4. **On the ESP32-S3 all three formats run, but the software decides the speed** (section 6):
+
+   | | FP32 | INT16 (16x8) | INT8 |
+   |---|---|---|---|
+   | Time per picture (ESP-IDF, `esp-tflite-micro`) | 1.7 s | 5 s | **42 to 53 ms** |
+   | Working memory | 315 KB | 173 KB | 99 KB |
+
+   INT8 is about 40x faster than FP32 because Espressif's speed-up code covers INT8; FP32 and INT16 run on
+   plain code. In the Arduino library INT8 was no faster than FP32 (4.3 s against 4.6 s) and INT16 did not
+   run at all. The speed ranking comes from the software available, not only from the number format.
+5. **Live webcam test (17 pictures, section 6.3):** the three formats gave the same answer on 16 of 17
+   pictures. Noise was the hardest damage for every format. Brightness works as a "too dark" detector; the
+   sharpness measure cannot tell blur from noise.
+6. **A camera-aware format switch has no accuracy argument.** The formats agree almost everywhere, so no rule
+   (picture quality, or "run FP32 when INT8 is unsure") beat always using INT8. Any switching rule would have
+   to be justified by time or memory.
+
+7. **Image quantization (fewer bits per pixel), 1,000 pictures, section 8:** rounding the picture's pixels to
+   fewer levels costs almost nothing down to 4 bits (damaged-picture average 78.5% at 8 bits, 77.6% at 4 bits
+   for INT8), loses about 2.5 points at 3 bits, about 8 points at 2 bits and about 18 points at 1 bit. FP32,
+   INT16 and INT8 react the same way. Dark and blurry pictures need more bits (4 to 5) than noisy ones (3).
+   On the board the rounding takes about 1.2 ms for a whole picture at any bit size. A first run on the board
+   itself (12 webcam pictures, 7 bit sizes each, INT8) agrees: the board's answer stayed the same as at 8 bits
+   for all 12 pictures at 6 bits, 11 of 12 at 5 and 4 bits, 8 of 12 at 3 bits and 7 of 12 at 2 and 1 bits.
+
+Limits on all of the above: 17 live pictures, one webcam and one person; damage is made in software;
+speed was measured on a plain grey picture; the original model has probably seen many of the COCO pictures
+(do not quote 86 to 87% as a benchmark); INT8 / INT16 were calibrated on clean pictures only; INT16 here
+is the 16x8 mode (8-bit weights); only FP32, INT16 and INT8 were tested.
 
 ---
 
@@ -72,10 +121,6 @@ The before / after and format comparisons are the meaningful results.
 
 ## 3. Pipeline (in order)
 
-The scripts are in [`Code/`](Code/). Copy them next to your picture folders, or call them by path.
-`train_robust.py` writes its three fine-tuned models to `robust_models/`; the copies of those final
-models kept in this repo are in [`models/`](models/).
-
 | Step | Command (run from the folder with `person` and `non_person`) | Where |
 |---|---|---|
 | 1. Calibration + test pictures | `python3 make_picture_sets.py --person person --nonperson non_person --out kaggle_upload` | laptop |
@@ -88,40 +133,24 @@ models kept in this repo are in [`models/`](models/).
 
 ## 4. Files in this repo
 
-```
-.
-├── README.md
-├── Code/                    scripts for pictures, conversion, training and comparison
-├── models/                  the final three fine-tuned models (.tflite)
-├── results/                 printed results and the raw board log
-├── prototype/
-│   ├── board/               ESP32-S3 program
-│   └── laptop/              webcam demo and log summary
-└── Documents/               literature review
-```
-
-| Path | What it does |
+| File | What it does |
 |---|---|
-| `Code/make_picture_sets.py` | Builds `calib_pictures` and `test_pictures` |
-| `Code/convert_models.py` | `.h5` model to FP32 / INT16 / INT8 `.tflite` (includes a fix for old `.h5` files in new Keras) |
-| `Code/compare_models.py` | Quick check: do INT16 / INT8 agree with FP32? |
-| `Code/compare_accuracy.py` | Real accuracy at several strengths of blur, darkness and noise (small test) |
-| `Code/make_train_subset.py` | Copies a random subset of pictures for training |
-| `Code/train_robust.py` | Degradation-aware fine-tuning of FP32, then converts to FP32 / INT16 / INT8 |
-| `Code/make_eval_subset.py` | Builds the fresh 1,000-picture evaluation set |
-| `Code/compare_formats.py` | Final comparison: 15 damage levels, accuracy and disagreements with FP32 |
-| `models/model_fp32.tflite`, `models/model_int16.tflite`, `models/model_int8.tflite` | The final three models (854 KB, 344 KB, 311 KB), all made from the same fine-tuned FP32 model |
-| `results/results_robust_1000pictures.txt` | The 1,000-picture comparison table (15 damage levels) |
-| `results/board_test_17pictures_all_three_models.csv` | Raw log of the live webcam test on the board (section 6.3) |
+| `make_picture_sets.py` | Builds `calib_pictures` and `test_pictures` |
+| `convert_models.py` | `.h5` model to FP32 / INT16 / INT8 `.tflite` (includes a fix for old `.h5` files in new Keras) |
+| `compare_models.py` | Quick check: do INT16 / INT8 agree with FP32? |
+| `compare_accuracy.py` | Real accuracy at several strengths of blur, darkness and noise (small test) |
+| `make_train_subset.py` | Copies a random subset of pictures for training |
+| `train_robust.py` | Degradation-aware fine-tuning of FP32, then converts to FP32 / INT16 / INT8 |
+| `make_eval_subset.py` | Builds the fresh 1,000-picture evaluation set |
+| `compare_formats.py` | Final comparison: 15 damage levels, accuracy and disagreements with FP32 |
+| `models/robust/*.tflite` | The final three models |
+| `vww_96.h5` | Original FP32 model (MLPerf Tiny Visual Wake Words reference; check its licence) |
+| `results/` | Printed results (`image_bits_1000pictures.txt`: accuracy against pixel bits, laptop; `board_bits_log_12pictures.csv`: the 12-picture run on the board, corrected label; `board_bits_log_raw_as_logged.csv`: the same as logged; `board_bits_first_runs.csv`: first board timings) |
 | `prototype/board/` | ESP32-S3 program (`main_functions.cc`) and its build settings (`CMakeLists.txt`, `sdkconfig.defaults`, `partitions.csv`) |
 | `prototype/laptop/laptop_demo.py` | Webcam, damage on purpose, send to the board, show the answer; key `t` tests all three models on the same picture |
+| `image_bits_test.py` | Kaggle test: accuracy of FP32 / INT16 / INT8 when pixels are rounded to 8, 6, 5, 4, 3, 2, 1 bits (same rule as the board) |
+| `prototype/laptop/summarize_bits.py` | Counts a `board_bits_log.csv` (bits, answers, quantize and processing time) |
 | `prototype/laptop/summarize_log.py` | Counts a `board_log.csv` made by `laptop_demo.py` |
-| `Documents/literature_review.md` | Review of the four papers we read and how they relate to this project |
-
-**Not in this repo:** the original FP32 model `vww_96.h5` (the MLPerf Tiny Visual Wake Words reference
-model; check its licence) and the pictures. Download the model from the
-[MLPerf Tiny repository](https://github.com/mlcommons/tiny/tree/master/benchmark/training/visual_wake_words/trained_models)
-and the pictures as described in section 2.
 
 ## 5. Things to be honest about
 
@@ -132,16 +161,14 @@ and the pictures as described in section 2.
 - INT8 / INT16 were calibrated on clean pictures only.
 - The 40-picture tests are very noisy (one picture is 2.5 points).
 - Only FP32, INT16 (16x8) and INT8 were tested. FP16 and INT4 were not.
-- The method is degradation-aware **fine-tuning followed by post-training quantization**. Full
-  degradation-aware quantization-aware training (QAT), where the rounding is simulated during
-  training, was not done (see section 8).
+- The board's image-quantization rule uses laptop results; the run on the board itself has only 12 pictures and INT8 (section 8).
 - Because accuracy is the same across formats, any reason to switch formats per picture has to come from
   speed, memory or energy. Speed and memory are measured in section 6. Energy has not been measured.
 
 ## 6. Results on the ESP32-S3 board
 
 Board: ESP32-S3 "N16R8" (16 MB flash, 8 MB octal PSRAM) at 240 MHz. The three models in
-[`models/`](models/) were turned into C arrays and stored in flash. Each model was run 5 times on a plain
+`models/robust/` were turned into C arrays and stored in flash. Each model was run 5 times on a plain
 grey 96x96 colour picture, with the working memory ("arena", 3 MB reserved) in PSRAM and the input
 refilled before every run. Two software setups were tried.
 
@@ -264,28 +291,136 @@ Things to know:
   model, and its 16-bit mode differs from the 16x8 model here. The fine-tuned FP32 weights are currently saved
   only as `model_fp32.tflite`, so an ONNX file would have to be converted from that (or training re-run to
   also save the Keras model).
-- Not done: more pictures and scenes, real low-light camera pictures (or pictures from the board's own
-  camera), and energy measurements.
+- Everything not yet done is listed under Future work (section 9).
 
-## 8. Future work
+## 8. Image quantization on the board (pixels to fewer bits)
 
-Collected from the sections above, roughly in order of value:
+**What it is.** A camera gives each colour of each pixel as 8 bits (256 levels). Image quantization rounds
+every pixel to fewer levels: 6 bits = 64 levels, 4 bits = 16, 2 bits = 4, 1 bit = 2. This is a different step
+from shrinking the model's numbers (FP32 / INT16 / INT8). The model still needs its own input conversion
+(decimal numbers for FP32, whole numbers for INT8 and INT16), which the board also does.
 
-1. **Degradation-aware QAT.** Simulate the rounding during training on damaged pictures, instead of
-   fine-tuning in FP32 and quantizing afterwards (see the literature review, section 3).
-2. **Real camera pictures.** Test with the board's own camera and with real low-light and blurred
-   pictures, and with damage types that were not used in training, so the robustness figures are not
-   flattered by using one recipe for both (section 5).
-3. **Calibrate INT8 / INT16 on damaged pictures** and check whether the dark-picture disagreements
-   with FP32 shrink (section 1, point 5).
-4. **A better selection rule.** The sharpness measure does not separate blur from noise (section 6.3).
-   Replace it, or test "run INT8 first, run FP32 only when INT8 is unsure" with `summarize_log.py`.
-5. **A larger board test.** More pictures, scenes and people; 20 or more pictures per kind of damage
-   are needed to rank the formats (section 6.3).
-6. **Energy per picture.** Accuracy is equal across formats, so any case for switching rests on speed,
-   memory or energy; energy has not been measured.
-7. **Isolate the speed-up.** Build with and without ESP-NN, vary the optimisation level, and compare
-   the working memory in PSRAM against internal RAM (sections 6.1 and 6.3).
-8. **FP16 and INT4.** The ESP32-S3 has no native hardware for either, so compare them offline, or
-   try Espressif's ESP-DL (needs an ONNX model; the fine-tuned weights are currently saved only as
-   `model_fp32.tflite`, so convert from that or re-run training and also save the Keras model).
+**Where it runs.** On the ESP32-S3, in `quantizeImage()` in `prototype/board/main_functions.cc`. The laptop
+only sends the normal 8-bit picture. In normal use the board decides the number of bits itself (no laptop
+instruction), because the aim is a board on a drone with no laptop. Rule (starting values, tune on real
+brightness readings): brightness 110 or more gives 4 bits, 35 to 109 gives 5 bits, below 35 gives 8 bits.
+`bits_by=board_rule` in the answer line shows that the board chose; `laptop_test` means the demo forced a
+number for an experiment (key `f`, or `--bits`).
+
+**Rounding rule** (the same code on the board and in `image_bits_test.py`): level = (v x top + 127) / 255,
+value = (level x 255 + top / 2) / top, with top = 2^bits - 1, whole-number maths.
+
+**Accuracy against bits** (`image_bits_test.py`, 1,000 pictures, 15 damage levels, fine-tuned models; the
+8-bit rows match the earlier results; differences under about 2.5 points are noise;
+full table in `results/image_bits_1000pictures.txt`). Average over the damaged levels:
+
+| Pixel bits | FP32 | INT16 | INT8 |
+|---|---|---|---|
+| 8 | 78.6% | 78.4% | 78.5% |
+| 6 | 78.3% | 78.3% | 78.3% |
+| 5 | 78.4% | 78.3% | 78.2% |
+| 4 | 78.1% | 77.8% | 77.6% |
+| 3 | 76.3% | 76.2% | 76.0% |
+| 2 | 70.1% | 69.9% | 69.8% |
+| 1 | 60.1% | 60.3% | 60.4% |
+
+Fewest bits that lose under 1 point against 8 bits (INT8): clear 4; slight blur 4; strong blur 5; slightly
+dark 5; dark 5; very dark 8 (5 if 2.5 points of loss is acceptable); noise 3 to 5; JPEG 3 to 5.
+FP32, INT16 and INT8 need the same bits, so the bit choice depends on the picture and not on the model.
+Single cells jump by 2 to 3 points, so read the pattern, not one number.
+
+**Time on the board** (86 runs of INT8 on the board, `results/board_bits_log_12pictures.csv`):
+
+| What | Time |
+|---|---|
+| Quantizing one 96x96x3 picture, 6 to 1 bits | about 1.19 ms (1,185 to 1,195 microseconds, average 1,188) |
+| At 8 bits (nothing to round) | 1 microsecond |
+| INT8 model alone | 42 ms (every run) |
+| All the board's work on one picture | 72 to 76 ms (average 74) |
+| FP32 model alone / all work (one dark picture, earlier run) | 1,731 ms / 1,753 ms |
+
+The rounding time does not depend on the bit size, and it is small next to the model. Fewer bits therefore
+do not make the model faster here. The gain would be in picture size (memory, radio) on the device.
+
+**Accuracy on the board (12 webcam pictures, INT8, `results/board_bits_log_12pictures.csv`).** Each picture
+was sent to the board at 8, 6, 5, 4, 3, 2 and 1 bits (key `s`), so 84 board answers. Scenes: clear 5
+pictures, dark 4, noise 3. The two columns are: how many answers equal the answer at 8 bits, and how many
+answers are right.
+
+| Pixel bits | Same answer as at 8 bits | Right (of 12) |
+|---|---|---|
+| 8 | 12 of 12 | 6 |
+| 6 | 12 of 12 | 6 |
+| 5 | 11 of 12 | 7 |
+| 4 | 11 of 12 | 5 |
+| 3 | 8 of 12 | 4 |
+| 2 | 7 of 12 | 5 |
+| 1 | 7 of 12 | 7 |
+
+How to read it: the best measure of the effect of fewer bits is "same answer as at 8 bits". It follows the
+laptop result: little change down to 4 bits, a real change from 3 bits down. The "right" column is
+**not** a good measure here. Only 6 of 12 pictures are right even at 8 bits (the 6 wrong ones are 2 clear
+person pictures, 2 dark pictures and 2 noisy person pictures), so the webcam pictures are hard for this
+model and the reason has not been investigated. At 2 and 1 bits the board mostly says "no person",
+which gets a no-person picture right by luck, so those cells mean nothing. In the dark pictures, 3 and 2 bits
+turned two "no person" pictures into "person" with confidence 0.5 to 0.66.
+
+Board rule check: two pictures sent without forcing the bits (key SPACE): brightness 123 got 4 bits and
+brightness 104 got 5 bits, as the rule says.
+
+Data note: the sweep logged at 21:02:47 was labelled `no_person`, but a person was in that picture (the
+user confirmed). It is corrected to `person` in `board_bits_log_12pictures.csv`; the file as logged is kept as
+`board_bits_log_raw_as_logged.csv`.
+
+**How to log it.** `laptop_demo.py` now saves every picture sent to the board in `board_bits_log.csv`
+(columns: scene, truth, model, answer, correct, brightness, bits, who chose the bits, quantize time, model
+time, all-work time). Key `s` sends the same picture at 8, 6, 5, 4, 3, 2 and 1 bits and logs each one
+(press `p` or `o` first). `summarize_bits.py board_bits_log.csv` counts the log by bit size and by scene.
+Chip temperature is printed in the answer line but is not logged: the sensor is inside the chip, follows
+changes well but is not accurate in absolute terms. Power cannot be measured by the chip (`power=na`);
+it needs an outside meter (USB power meter, or an INA219 / INA226 sensor).
+
+**What is and is not shown.**
+
+- Accuracy against bits comes from the laptop (1,000 pictures), with exactly the board's rounding rule.
+  The board run has only 12 pictures, one INT8 model and one webcam, so it shows the same trend but cannot give
+  percentages. A larger board run (20+ labelled pictures per scene, also FP32 and INT16) is still to do.
+- The webcam already gives 8-bit pixels, so this is a second, coarser quantization. A real ESP32-S3 camera
+  module also quantizes inside its sensor chip and may output RGB565 (5, 6 and 5 bits) or JPEG.
+- The brightness limits of the bit rule are guesses from a few webcam readings (clear 140 to 180, dark
+  40 to 55). The bit rule depends on the 1,000-picture table above, not on the board.
+
+## 9. Future work (still needed for the full research)
+
+Ordered by how much each adds to the research question. Items 1 and 2 are the parts of the proposal
+that are not done yet.
+
+0. **Finish the board-side image quantization study.** Repeat the board run with 20+ labelled pictures per
+   scene (the first run had 12), for FP32 and INT16 as well as INT8, and compare with the laptop table; tune the brightness limits of the bit rule; add an outside power meter
+   (or INA219 sensor) and a long run to see how the chip temperature climbs; capture the picture on the board
+   from the ESP32-S3 camera module and quantize it there (the laptop is only a stand-in for the drone's camera).
+1. **Quantization-aware training (QAT).** Train a standard QAT model and a **degradation-aware QAT** model
+   (damaged pictures during QAT), then compare both with the PTQ and FP32 results above (accuracy under each
+   damage, robustness gap, size). Some damaged pictures with a person are still answered wrongly; QAT might help, but that is not shown. Our fine-tuning plus PTQ already closes most of the gap, so this must show
+   what QAT adds on top; it may be small at 8 bits and larger at fewer bits.
+2. **Validation on real ESP32-S3 camera images.** Capture and label pictures with an ESP32-S3 camera module
+   (including its own JPEG output and real low light), run them on the board, and check that the robustness
+   seen on software-damaged pictures carries over. This needs the camera hardware.
+3. **Lower-bit models.** INT4 and mixed precision (for example 4-bit weights with 8-bit activations). The
+   ESP32-S3 has no native INT4 or FP16, so accuracy can be simulated on the laptop; board speed and energy
+   cannot be claimed. A true 16-bit-weights version through ESP-DL / ESP-PPQ (ONNX route) would give a fairer
+   INT16 speed number.
+4. **Better damage models.** A real motion-blur kernel instead of Gaussian blur; JPEG at the camera's
+   actual quality; a sensor-noise model fitted to measured camera noise; combined damages.
+5. **Calibrate PTQ on damaged pictures** (this work used clean pictures only), especially for INT8 on dark
+   pictures, where it disagreed with FP32 most.
+6. **A stronger evaluation.** More pictures per damage level (20+ live pictures per kind, thousands offline),
+   more than one scene and person, repeated runs or confidence intervals, and a benchmark set the starting
+   model has not seen.
+7. **Deployment measurements.** Build with performance optimisation (`-O2`) and compare internal RAM and
+   PSRAM working memory for each model; measure energy per picture; raise the serial speed above 115200 baud
+   for faster picture transfer; test the board's own camera instead of sending pictures from a laptop.
+8. **A switching rule that earns its place (optional).** Only worth building if it saves measured time or
+   memory. Needs a quality measure that separates blur from noise (for example, sharpness divided by
+   brightness, plus a noise estimate) and a proper test of the "INT8 first, FP32 only when unsure" idea
+   on 20+ pictures per kind (`summarize_log.py` can score it from a log).
